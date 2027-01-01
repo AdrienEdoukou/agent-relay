@@ -1,0 +1,12 @@
+{
+  "name": "agent-relay",
+  "version": "1.0.0",
+  "description": "Pass work between AI assistants on your own computer: one task at a time, never twice, and never around a limit.",
+  "type": "module",
+  "bin": { "relay": "bin/relay.mjs" },
+  "engines": { "node": ">=22.13" },
+  "scripts": { "test": "node --test" },
+  "license": "MIT",
+  "author": "Adrien Edoukou",
+  "repository": "github:AdrienEdoukou/agent-relay"
+}
