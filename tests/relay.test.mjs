@@ -329,6 +329,74 @@ test('at a limit, the same assistant waits everywhere, and the other one goes on
   assert.deepEqual([it.calls('build').length, it.calls('second').length, it.calls('review').length], [1, 0, 1]);
 });
 
+// The next six were found by Codex in the repaired version, the same night.
+test('a limit that leaves no conversation to continue asks a person', async t => {
+  const it = setUp(t, { review: ['nameless limit', 'finished'] });
+  it.drop('a.md', 'to: review\n\nGo');
+  await it.work();
+  await it.work(Date.now() + HOUR);
+  assert.equal(it.steps()[0].status, 'review');
+  assert.equal(it.calls('review').length, 1);
+});
+
+test('an order still being written is not taken', async t => {
+  const it = setUp(t);
+  it.drop('a.md', 'to: build\n\nRename files', 9_000);
+  it.drop('draft-b.md', 'to: build\n\nNot ready');
+  it.drop('c.md', 'to: build\n\nFrom a phone with a wrong clock', -HOUR);
+  assert.equal(it.relay.collect(), 1);
+  assert.deepEqual(it.steps().map(step => step.body), ['From a phone with a wrong clock']);
+});
+
+test('a conversation is not continued in another folder, unless its owner says so', async t => {
+  const it = setUp(t, { build: ['limit'], review: ['finished'] });
+  it.drop('a.md', 'to: build\n\nGo');
+  await it.work();
+  const file = join(it.folder, 'config.json');
+  const config = JSON.parse(readFileSync(file, 'utf8'));
+  config.targets.build.folder = join(it.box, 'review');
+  writeFileSync(file, JSON.stringify(config));
+  await it.work(Date.now() + HOUR);
+  assert.equal(it.steps()[0].status, 'review');
+  assert.match(it.steps()[0].reason, /has changed since this began/);
+  assert.equal(it.calls('review').length, 0);
+  it.relay.decide('continue', it.steps()[0].id);
+  await it.work();
+  assert.equal(it.calls('review').length, 1);
+});
+
+test('the same order never runs twice, even months later', async t => {
+  const it = setUp(t);
+  const text = 'to: build\nafter: 2099-01-01T00:00Z\n\nGo';
+  it.drop('a.md', text);
+  it.relay.collect();
+  it.relay.forget(Date.now() + 400 * 24 * HOUR);
+  it.drop('a.md', text);
+  it.relay.collect();
+  assert.equal(it.steps().length, 1);
+});
+
+test('an order refused by mistake can be sent again', async t => {
+  const it = setUp(t);
+  it.drop('a.md', 'to: later\n\nGo');
+  await it.work();
+  assert.match(it.said.join(), /a\.md refused: Unknown target: later/);
+  const file = join(it.folder, 'config.json');
+  const config = JSON.parse(readFileSync(file, 'utf8'));
+  config.targets.later = config.targets.build;
+  writeFileSync(file, JSON.stringify(config));
+  it.drop('a.md', 'to: later\n\nGo');
+  await it.work();
+  assert.deepEqual(it.steps().map(step => step.status), ['done']);
+});
+
+test('a very long file name does not block the others', async t => {
+  const it = setUp(t);
+  for (const name of [`${'a'.repeat(245)}.md`, `${'é'.repeat(100)}.md`, 'b.md']) it.drop(name, `to: build\n\n${name}`);
+  await it.work();
+  assert.deepEqual(it.steps().map(step => step.status), ['done', 'done', 'done']);
+});
+
 test('an order for later waits', async t => {
   const it = setUp(t);
   it.drop('a.md', `to: build\nafter: ${new Date(Date.now() + HOUR).toISOString().slice(0, 16)}Z\n\nGo`);

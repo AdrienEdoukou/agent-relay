@@ -26,7 +26,7 @@ Try to break what was just changed. Report only what you reproduced.
 
 <img src="images/first-job.webp" alt="Claude finds two flaws in two minutes. Codex reproduces both and finds a third.">
 
-On 1 January 2027, the first real order asked Claude to find how the promise "never twice" could still be broken, then asked Codex to check every claim. Claude found two ways. Codex reproduced both and found a third: an approval given for one folder would have followed the target to another. All three are fixed. A second attack, longer and harder, found seven more. Each of the ten has a [test](tests/relay.test.mjs).
+On 1 January 2027, the first real order asked Claude to find how the promise "never twice" could still be broken, then asked Codex to check every claim. Claude found two ways. Codex reproduced both and found a third: an approval given for one folder would have followed the target to another. All three are fixed. Two longer attacks found thirteen more. Each of the sixteen has a [test](tests/relay.test.mjs).
 
 ## Start
 
@@ -53,7 +53,9 @@ Then describe your targets in `~/.agent-relay/config.json`:
 relay run
 ```
 
-Drop an order in `~/.agent-relay/inbox`, or write `relay send review "Find the slowest query"`. Answers arrive in `~/.agent-relay/outbox`. If the inbox is in a synced folder, you can send orders from your phone.
+Write `relay send review "Find the slowest query"`, or drop an order in `~/.agent-relay/inbox`. Answers arrive in `~/.agent-relay/outbox`. If the inbox is in a synced folder, you can send orders from your phone.
+
+The relay takes a file 10 seconds after its last change. If you write directly in the inbox, call the file `draft-something.md` and rename it when it's finished.
 
 | Setting | Meaning |
 |---|---|
@@ -74,6 +76,7 @@ The relay writes down what it's about to do before doing it. If the story is unc
 | Usage limit | That assistant waits for the reset, then continues the same conversation |
 | Crash or power cut during a task | Marks the step `review`. You choose `continue`, `retry` or `done`. Nothing else starts while the assistant left behind is still working |
 | The same order comes back, from a synced folder for example | Refuses it, and says why |
+| The folder of a target changes while its step waits | Doesn't continue the conversation in the new place. It asks you |
 | A step fails | Cancels the steps that depend on it. `relay retry` brings them all back |
 | A task never ends | Stops it after its time and asks you to look |
 | An approved target changes folder or rights | Asks for your ok again |
@@ -92,7 +95,7 @@ It's made for one person, on their own computer. Read [Using it within the rules
 
 **Don't put a password or a key in an order.** Orders and answers are plain text, they stay on your disk, and each answer is passed to the next assistant.
 
-Everything stays in `~/.agent-relay`, readable only by you: the queue, the orders and the answers. Finished orders are deleted after 60 days, or `keepDays` in the configuration. Answers in the outbox are yours, so the relay never deletes them. Your task, and the files an assistant reads, go to the company behind that assistant, as usual.
+Everything stays in `~/.agent-relay`, readable only by you. After 60 days, or `keepDays` in the configuration, finished orders leave the queue and the inbox. What remains of them there is a fingerprint, which stops the same order from running again. **Each file in the outbox holds your order and its answer, and stays until you delete it.** Your task, and the files an assistant reads, go to the company behind that assistant, as usual.
 
 ## Limits
 
@@ -103,6 +106,6 @@ Everything stays in `~/.agent-relay`, readable only by you: the queue, the order
 
 ## How it's made
 
-About 750 lines of JavaScript and the SQLite built into Node. It comes from a relay I built for myself in November 2026 and rewrote so that others could use it. Claude Code wrote most of the code. I decided what it must never do.
+About 800 lines of JavaScript and the SQLite built into Node. It comes from a relay I built for myself in November 2026 and rewrote so that others could use it. Claude Code wrote most of the code. I decided what it must never do.
 
 [MIT license](LICENSE). Independent project, not affiliated with Anthropic or OpenAI. Made by [Adrien Edoukou](https://github.com/AdrienEdoukou).

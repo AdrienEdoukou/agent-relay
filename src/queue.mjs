@@ -32,6 +32,7 @@ export class Queue {
         resume INTEGER NOT NULL DEFAULT 0,
         asked TEXT,
         approved TEXT,
+        ran TEXT,
         pid INTEGER,
         born TEXT,
         reason TEXT,
@@ -64,7 +65,9 @@ export class Queue {
   // The same file, read twice, makes one job. Returns the job's id, or null if it was already taken.
   add(source, order, now = Date.now()) {
     return this.atomic(() => {
-      if (!this.db.prepare('INSERT OR IGNORE INTO seen (source, at) VALUES (?, ?)').run(source, now).changes) return null;
+      // An order refused before, for a target that did not exist yet for example, may be good now.
+      if (!this.db.prepare(`INSERT INTO seen (source, at) VALUES (?, ?)
+        ON CONFLICT (source) DO UPDATE SET at = excluded.at, refused = NULL WHERE refused IS NOT NULL`).run(source, now).changes) return null;
       const job = randomBytes(3).toString('hex');
       order.steps.forEach((step, index) => {
         const id = `${job}-${index + 1}`;
@@ -81,7 +84,7 @@ export class Queue {
   }
 
   refuse(source, why, now = Date.now()) {
-    return Boolean(this.db.prepare('INSERT OR IGNORE INTO seen (source, at, refused) VALUES (?, ?, ?)').run(source, now, why).changes);
+    this.db.prepare('INSERT OR IGNORE INTO seen (source, at, refused) VALUES (?, ?, ?)').run(source, now, why);
   }
 
   get(id) {
@@ -158,16 +161,15 @@ export class Queue {
     return this.db.prepare('SELECT at, what FROM events WHERE step = ? ORDER BY id').all(id);
   }
 
-  // Finished work is forgotten after a while. The answers stay in the outbox, which belongs to the owner.
+  // Finished work is forgotten after a while. What stays is the fingerprint of each order, so that none runs twice,
+  // and the outbox, which belongs to the owner.
   forget(days, now = Date.now()) {
     const limit = now - days * DAY;
     return this.atomic(() => {
       const jobs = `SELECT job FROM steps GROUP BY job HAVING MAX(COALESCE(ended, created)) < ${limit}
         AND SUM(status IN (${OPEN.map(s => `'${s}'`).join(', ')})) = 0`;
       this.db.exec(`DELETE FROM events WHERE step IN (SELECT id FROM steps WHERE job IN (${jobs}))`);
-      const gone = this.db.prepare(`DELETE FROM steps WHERE job IN (${jobs})`).run().changes;
-      this.db.prepare('DELETE FROM seen WHERE at < ?').run(limit);
-      return gone;
+      return this.db.prepare(`DELETE FROM steps WHERE job IN (${jobs})`).run().changes;
     });
   }
 

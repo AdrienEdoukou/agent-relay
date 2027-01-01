@@ -48,7 +48,8 @@ async function main() {
           await relay.loop({ signal: stop.signal });
         } else {
           relay.recover();
-          relay.collect();
+          const fresh = relay.collect();
+          if (fresh) say(`${fresh} left in the inbox: changed less than 10 seconds ago, so maybe not finished`);
           while (!stop.signal.aborted && await relay.turn(Date.now(), stop.signal));
         }
       } finally {

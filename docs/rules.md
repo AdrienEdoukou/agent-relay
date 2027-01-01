@@ -16,7 +16,7 @@ Agent Relay is built for one person, on their own computer, with their own accou
 - **Offer it as a service** that runs on a personal subscription. For a product or a team, use the API and the commercial terms.
 - **Get around a limit,** for example with several accounts.
 - **Collect data** from a site or an account that does not allow it, just because an assistant could.
-- **Give it other people's personal data** without a good reason and the right to do so. In Europe, the GDPR applies to you, not to the relay.
+- **Give it other people's personal data** without a good reason and the right to do so. Check what the law asks of you, such as the GDPR in Europe, and what each provider does with the data.
 
 ## The pages behind this
 
@@ -28,7 +28,7 @@ Agent Relay is built for one person, on their own computer, with their own accou
 | [Codex: non-interactive mode](https://developers.openai.com/codex/noninteractive) | `codex exec` is documented for scripts. API keys are the default choice for automation |
 | [OpenAI terms for Europe](https://openai.com/policies/terms-of-use/) and [elsewhere](https://openai.com/policies/row-terms-of-use/) | No sharing of credentials, no getting around limits |
 
-If your use is professional, the safe choice is an API key under the commercial terms. The relay works the same way: the programs choose how they sign in, not the relay.
+Before you automate anything for work, check that your provider, your kind of plan and your use allow it. An API key under commercial terms is often the right start, and the relay works the same way with it. This project can't tell you whether your own use is allowed.
 
 ## Names
 

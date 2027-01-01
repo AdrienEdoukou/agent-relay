@@ -8,8 +8,11 @@ import { LONGEST, readOrder } from './orders.mjs';
 import { Queue } from './queue.mjs';
 
 const PASSED_ON = 20_000; // characters of a result given to the next step
-const SETTLED = 2_000;    // a file still being written or synced is left alone
+const SETTLED = 10_000;   // a file changed less than 10 seconds ago may not be finished
 const AGAIN = 'A usage limit interrupted you. First check what is already done, then finish the task. Do not start over.';
+
+// A file name can be 255 bytes long, and the relay adds its own mark in front.
+const fit = name => Buffer.byteLength(name) <= 180 ? name : `${Buffer.from(name).subarray(0, 170).toString('utf8').replaceAll('\uFFFD', '')}.md`;
 
 export const home = () => resolve(process.env.RELAY_HOME ?? join(homedir(), '.agent-relay'));
 const expand = path => path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
@@ -135,13 +138,16 @@ export class Relay {
     const inbox = join(this.folder, 'inbox');
     if (process.platform !== 'win32' && statSync(inbox).mode & 0o002) throw new Error(`Anyone on this computer can write in ${inbox}. Fix it with: chmod o-w "${inbox}"`);
     const taken = join(inbox, 'taken');
+    let fresh = 0;
     for (const name of readdirSync(inbox).sort()) {
       const file = join(inbox, name);
-      if (name.startsWith('.') || !/\.(md|txt)$/i.test(name)) continue;
+      if (/^(\.|draft)/i.test(name) || !/\.(md|txt)$/i.test(name)) continue;
       const seen = lstatSync(file, { throwIfNoEntry: false });
-      if (!seen?.isFile() || (now - seen.mtimeMs < SETTLED && !name.startsWith('sent-'))) continue;
+      if (!seen?.isFile()) continue;
+      const age = now - seen.mtimeMs; // far in the future: the clock of another machine, not someone writing now
+      if (age < SETTLED && age > -60_000 && !name.startsWith('sent-')) { fresh++; continue; }
       // Out of the inbox first, read second: whatever arrives under the same name meanwhile is another order.
-      renameSync(file, join(taken, `.new-${randomBytes(4).toString('hex')}-${name}`));
+      renameSync(file, join(taken, `.new-${randomBytes(4).toString('hex')}-${fit(name)}`));
     }
     for (const claim of readdirSync(taken).filter(name => name.startsWith('.new-')).sort((a, b) => a.slice(14).localeCompare(b.slice(14)))) {
       const file = join(taken, claim);
@@ -160,12 +166,14 @@ export class Relay {
         else if (this.queue.seen(source)) problem = 'This order was already taken, with the same name and the same words. To run it again, change its name.';
       } catch (error) {
         problem = error.message;
-        if (this.queue.refuse(source, problem, now)) this.say(`${name} refused: ${problem}`);
+        this.queue.refuse(source, problem, now);
       }
+      if (problem) this.say(`${name} refused: ${problem}`);
       const place = join(inbox, problem ? 'refused' : 'taken', `${job ?? source.slice(0, 6)}-${name}`);
       renameSync(file, place);
       if (problem) writeFileSync(`${place}.why.txt`, `${problem}\n`, { mode: 0o600 });
     }
+    return fresh;
   }
 
   // After a while, finished work leaves the queue, and the orders already read are deleted. The answers are kept.
@@ -217,8 +225,14 @@ export class Relay {
       this.say(`${step.id} waits for your ok: ${step.target} may change files in ${basename(target.folder)}. relay ok ${step.id}`);
       return true;
     }
+    // A conversation begun in one folder, with some rights, is not continued in another.
+    if (step.resume && step.ran !== fingerprint(target)) {
+      this.queue.move(step.id, ['waiting'], 'review', { reason: `The target ${step.target} has changed since this began. Part of the work may already be done in the old folder.` });
+      this.say(`${step.id} needs you: its target has changed since it began.`);
+      return true;
+    }
     // Written down before starting. If everything stops right after this line, the step is found again and not repeated.
-    if (!this.queue.move(step.id, ['waiting'], 'running', { started: now, reason: null })) return true;
+    if (!this.queue.move(step.id, ['waiting'], 'running', { started: now, reason: null, ran: fingerprint(target) })) return true;
     this.say(`${step.id} started: ${step.target}`);
     const end = await this.runner(target, this.prompt(step), {
       session: step.session, again: Boolean(step.resume), signal, onSession: session => this.queue.session(step.id, session), onStart: (pid, born) => this.queue.process(step.id, pid, born),
@@ -239,10 +253,11 @@ export class Relay {
       const due = resetTime(end.text, now);
       // The name of the session was saved when it began. A very long answer can push it out of memory, never out of the queue.
       const session = end.session ?? this.queue.get(step.id).session;
-      move('waiting', { due, resume: session ? 1 : 0, session, reason: 'Waiting for the usage limit to reset.' }, 'usage limit');
+      if (session) move('waiting', { due, resume: 1, session, reason: 'Waiting for the usage limit to reset.' }, 'usage limit');
+      else move('review', { reason: 'A usage limit stopped it, and it left no conversation to continue. Part of the work may already be done.' }, 'usage limit');
       const own = this.config.targets[step.target];
       this.queue.hold(Object.keys(this.config.targets).filter(name => this.config.targets[name].agent === own?.agent), due, 'Waiting for the usage limit to reset.');
-      this.say(`${step.id} waits for the usage limit, next try ${new Date(due).toLocaleString()}`);
+      this.say(session ? `${step.id} waits for the usage limit, next try ${new Date(due).toLocaleString()}` : `${step.id} needs you: a usage limit stopped it, and there is no conversation to continue.`);
     } else if (end.unknown) {
       // The conversation to continue is gone. What it had already done is not, so starting over is the owner's decision.
       move('review', { reason: 'The conversation to continue was not found. Part of the work may already be done.' }, 'conversation not found');
@@ -274,7 +289,7 @@ export class Relay {
       no: [['asking'], 'cancelled', { reason: 'Refused by the owner.', ended: now }],
       cancel: [['waiting', 'asking', 'review'], 'cancelled', { reason: 'Cancelled by the owner.', ended: now }],
       retry: [['review', 'failed'], 'waiting', { resume: 0, session: null, due: now, reason: null, ended: null }],
-      continue: [['review'], 'waiting', { resume: 1, due: now, reason: null }],
+      continue: [['review'], 'waiting', { resume: 1, due: now, reason: null, ran: target && fingerprint(target) }], // the owner knows where
       done: [['review'], 'done', { result: '(Closed by hand. Look at the folder itself.)', ended: now }],
     };
     if (!Object.hasOwn(rules, action)) throw new Error(`Unknown decision: ${action}`);
