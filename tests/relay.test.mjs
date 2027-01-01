@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { resetTime } from '../src/agents.mjs';
+import { bornAt, resetTime } from '../src/agents.mjs';
 import { init, lock, readConfig, Relay } from '../src/relay.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -230,6 +230,105 @@ test('the inbox: late files, doubles, links, bad orders', async t => {
   assert.equal(it.steps().length, 1);
 });
 
+// The next seven broke an earlier version. Found by Codex on 1 January 2027, through the relay.
+test('an ok given after the target moved asks again', async t => {
+  const it = setUp(t, {}, { build: { agent: 'claude', mode: 'edit' }, other: { agent: 'claude' } });
+  it.drop('a.md', 'to: build\n\nGo');
+  await it.work();
+  const config = JSON.parse(readFileSync(join(it.folder, 'config.json')));
+  config.targets.build.folder = join(it.box, 'other');
+  writeFileSync(join(it.folder, 'config.json'), JSON.stringify(config));
+  assert.throws(() => it.relay.decide('ok', it.steps()[0].id), /has changed since the question/);
+  await it.work();
+  assert.equal(it.calls('other').length + it.calls('build').length, 0);
+  it.relay.decide('ok', it.steps()[0].id);
+  await it.work();
+  assert.equal(it.calls('other').length, 1);
+});
+
+test('a folder link that is redirected needs a new ok', async t => {
+  const it = setUp(t, {}, { build: { agent: 'claude', mode: 'edit' }, other: { agent: 'claude' } });
+  const link = join(it.box, 'link');
+  symlinkSync(join(it.box, 'build'), link);
+  it.relay.config.targets.build.folder = link;
+  it.drop('a.md', 'to: build\n\nGo');
+  await it.work();
+  it.relay.decide('ok', it.steps()[0].id);
+  rmSync(link);
+  symlinkSync(join(it.box, 'other'), link);
+  await it.work();
+  assert.equal(it.steps()[0].status, 'asking');
+  assert.equal(it.calls('other').length, 0);
+});
+
+test('a stricter configuration counts at once, a broken one stops everything', async t => {
+  const it = setUp(t);
+  const file = join(it.folder, 'config.json');
+  const config = JSON.parse(readFileSync(file));
+  writeFileSync(file, '{ not json');
+  it.drop('a.md', 'to: build\n\nGo');
+  await it.work();
+  assert.equal(it.steps().length, 0);
+  config.targets.build.ask = true;
+  writeFileSync(file, JSON.stringify(config));
+  await it.work();
+  assert.equal(it.steps()[0].status, 'asking');
+});
+
+test('a limit announced without a word about the work asks a person', async t => {
+  const it = setUp(t, { build: ['quiet limit', 'finished'] });
+  it.drop('a.md', 'to: build\n\nGo');
+  await it.work();
+  await it.work(Date.now() + HOUR);
+  assert.equal(it.steps()[0].status, 'review');
+  assert.equal(it.calls('build').length, 1);
+});
+
+test('nothing new starts while an assistant outlives a dead relay', { skip: process.platform === 'win32' }, async t => {
+  const it = setUp(t);
+  const child = spawn('sleep', ['30'], { detached: true });
+  t.after(() => child.kill('SIGKILL'));
+  it.drop('a.md', 'to: build\n\nGo');
+  it.relay.collect();
+  const [step] = it.steps();
+  it.relay.queue.move(step.id, ['waiting'], 'running');
+  it.relay.queue.process(step.id, child.pid, bornAt(child.pid));
+  const relay = it.restart();
+  relay.recover();
+  it.drop('b.md', 'to: review\n\nGo');
+  await it.work();
+  assert.equal(it.calls('review').length, 0);
+  child.kill('SIGKILL');
+  await new Promise(end => child.on('close', end));
+  await it.work();
+  assert.equal(it.calls('review').length, 1);
+});
+
+test('a file that comes back, or changes while it is read', async t => {
+  const it = setUp(t);
+  const text = 'to: build\n\nGo';
+  it.drop('a.md', text);
+  await it.work();
+  it.drop('a.md', text);
+  await it.work();
+  assert.equal(it.calls('build').length, 1);
+  assert.ok(readdirSync(join(it.folder, 'inbox', 'refused')).some(name => /a\.md\.why\.txt$/.test(name)));
+  it.relay.say = line => { if (/received from b\.md/.test(line)) it.drop('b.md', 'to: build\n\nAnother'); };
+  it.drop('b.md', 'to: build\n\nFirst');
+  await it.work();
+  await it.work();
+  assert.deepEqual(it.calls('build').map(call => call.prompt), ['Go', 'First', 'Another']);
+});
+
+test('at a limit, the same assistant waits everywhere, and the other one goes on', async t => {
+  const it = setUp(t, { build: ['limit'] }, { second: { agent: 'claude' } });
+  it.drop('a.md', 'to: build\n\nGo');
+  it.drop('b.md', 'to: second\n\nGo');
+  it.drop('c.md', 'to: review\n\nGo');
+  await it.work();
+  assert.deepEqual([it.calls('build').length, it.calls('second').length, it.calls('review').length], [1, 0, 1]);
+});
+
 test('an order for later waits', async t => {
   const it = setUp(t);
   it.drop('a.md', `to: build\nafter: ${new Date(Date.now() + HOUR).toISOString().slice(0, 16)}Z\n\nGo`);
@@ -262,7 +361,11 @@ test('old finished work is forgotten, open work is not', async t => {
   it.drop('a.md', 'to: build\n\nGo');
   await it.work();
   it.relay.queue.add('later', { after: 0, steps: [{ target: 'build', body: 'Keep me' }] });
-  assert.equal(it.relay.queue.forget(60, Date.now() + 61 * 24 * HOUR), 1);
+  assert.equal(readdirSync(join(it.folder, 'inbox', 'taken')).length, 1);
+  assert.equal(it.relay.forget(Date.now() + 59 * 24 * HOUR), 0);
+  assert.equal(it.relay.forget(Date.now() + 61 * 24 * HOUR), 1);
+  assert.equal(readdirSync(join(it.folder, 'inbox', 'taken')).length, 0);
+  assert.equal(readdirSync(join(it.folder, 'outbox')).length, 1);
   assert.deepEqual(it.steps().map(step => step.body), ['Keep me']);
 });
 

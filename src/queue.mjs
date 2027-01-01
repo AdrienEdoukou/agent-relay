@@ -30,7 +30,10 @@ export class Queue {
         due INTEGER NOT NULL,
         session TEXT,
         resume INTEGER NOT NULL DEFAULT 0,
+        asked TEXT,
         approved TEXT,
+        pid INTEGER,
+        born TEXT,
         reason TEXT,
         result TEXT,
         created INTEGER NOT NULL,
@@ -71,6 +74,10 @@ export class Queue {
       });
       return job;
     });
+  }
+
+  seen(source) {
+    return Boolean(this.db.prepare('SELECT 1 FROM seen WHERE source = ? AND refused IS NULL').get(source));
   }
 
   refuse(source, why, now = Date.now()) {
@@ -116,6 +123,21 @@ export class Queue {
   reopen(step) {
     this.db.prepare(`UPDATE steps SET status = 'waiting', reason = NULL WHERE job = ? AND place > ? AND status = 'cancelled' AND reason = ?`)
       .run(step.job, step.place, `Step ${step.place} did not finish.`);
+  }
+
+  // At a usage limit, the other steps for the same assistant wait too, instead of knocking on a closed door.
+  hold(targets, due, reason) {
+    const marks = targets.map(() => '?').join(', ');
+    this.db.prepare(`UPDATE steps SET due = ?, reason = ? WHERE status = 'waiting' AND due < ? AND target IN (${marks})`).run(due, reason, due, ...targets);
+  }
+
+  process(id, pid, born) {
+    this.db.prepare('UPDATE steps SET pid = ?, born = ? WHERE id = ?').run(pid, born, id);
+  }
+
+  // Steps whose assistant may have outlived the relay.
+  survivors() {
+    return this.db.prepare("SELECT id, pid, born FROM steps WHERE status != 'running' AND pid IS NOT NULL").all();
   }
 
   session(id, session) {

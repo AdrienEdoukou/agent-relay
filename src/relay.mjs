@@ -1,9 +1,9 @@
 // The relay itself: takes orders from a folder, runs them one at a time, and hands each result to the next step.
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
-import { AGENTS, resetTime, run } from './agents.mjs';
+import { AGENTS, alive, resetTime, run } from './agents.mjs';
 import { LONGEST, readOrder } from './orders.mjs';
 import { Queue } from './queue.mjs';
 
@@ -39,7 +39,9 @@ export function readConfig(folder) {
     }
     if (target.model !== undefined && !/^[\w.:[\]-]{1,80}$/.test(target.model)) wrong('"model" is not a model name.');
   }
-  return { keepDays: 60, ...config, targets };
+  const keepDays = config.keepDays ?? 60;
+  if (!(Number.isFinite(keepDays) && keepDays >= 1)) throw new Error(`"keepDays" in ${file} must be a number of days, 1 or more.`);
+  return { ...config, keepDays, targets };
 }
 
 export function init(folder) {
@@ -78,15 +80,46 @@ export function lock(folder) {
 }
 
 // An ok is given for one assistant, in one folder, with these rights. If any of them changes, it has to be given again.
-const fingerprint = target => createHash('sha256').update(JSON.stringify([target?.agent, target?.program, target?.folder, target?.mode, target?.allow])).digest('hex');
+// The folder is the real one on the disk, even behind a link.
+const fingerprint = target => {
+  let place = 'missing';
+  try {
+    const seen = statSync(target.folder);
+    place = [realpathSync(target.folder), seen.dev, seen.ino];
+  } catch { /* said as missing */ }
+  return createHash('sha256').update(JSON.stringify([target.agent, target.program, target.mode, target.allow, target.model, target.anyFolder, place])).digest('hex');
+};
 
 export class Relay {
   constructor(folder, { runner = run, say = () => {} } = {}) {
     this.folder = folder;
     this.config = readConfig(folder);
+    this.read = this.stamp();
     this.queue = new Queue(join(folder, 'queue.sqlite'));
     this.runner = runner;
     this.say = say;
+  }
+
+  stamp() {
+    const seen = statSync(join(this.folder, 'config.json'), { throwIfNoEntry: false });
+    return seen ? `${seen.ino} ${seen.size} ${seen.mtimeMs} ${seen.ctimeMs}` : 'missing';
+  }
+
+  // A change in the configuration counts from the next step. A broken one stops everything until it is repaired.
+  reload() {
+    const now = this.stamp();
+    if (now !== this.read) {
+      this.read = now;
+      try {
+        this.config = readConfig(this.folder);
+        this.broken = null;
+        this.say('configuration read again');
+      } catch (error) {
+        this.broken = error.message;
+        this.say(`nothing will run: ${error.message}`);
+      }
+    }
+    return !this.broken;
   }
 
   // Steps that were running when the relay stopped. Nobody knows how far they went, so they are never run again alone.
@@ -98,22 +131,33 @@ export class Relay {
   }
 
   collect(now = Date.now()) {
+    if (!this.reload()) return;
     const inbox = join(this.folder, 'inbox');
     if (process.platform !== 'win32' && statSync(inbox).mode & 0o002) throw new Error(`Anyone on this computer can write in ${inbox}. Fix it with: chmod o-w "${inbox}"`);
+    const taken = join(inbox, 'taken');
     for (const name of readdirSync(inbox).sort()) {
       const file = join(inbox, name);
       if (name.startsWith('.') || !/\.(md|txt)$/i.test(name)) continue;
+      const seen = lstatSync(file, { throwIfNoEntry: false });
+      if (!seen?.isFile() || (now - seen.mtimeMs < SETTLED && !name.startsWith('sent-'))) continue;
+      // Out of the inbox first, read second: whatever arrives under the same name meanwhile is another order.
+      renameSync(file, join(taken, `.new-${randomBytes(4).toString('hex')}-${name}`));
+    }
+    for (const claim of readdirSync(taken).filter(name => name.startsWith('.new-')).sort((a, b) => a.slice(14).localeCompare(b.slice(14)))) {
+      const file = join(taken, claim);
+      const name = claim.slice(14);
       const seen = lstatSync(file);
-      if (!seen.isFile() || (now - seen.mtimeMs < SETTLED && !name.startsWith('sent-'))) continue;
       let text = '';
-      let problem = seen.size > 4 * LONGEST ? 'The file is too large.' : null;
+      let problem = !seen.isFile() ? 'Not an ordinary file.' : seen.size > 4 * LONGEST ? 'The file is too large.' : null;
       if (!problem) text = readFileSync(file, 'utf8');
-      const source = createHash('sha256').update(`${name}\0${seen.ino}\0${seen.mtimeMs}\0${text}`).digest('hex');
+      // The same name with the same words is the same order, even if a synced folder brings the file back.
+      const source = createHash('sha256').update(`${name}\0${text}`).digest('hex');
       let job = null;
       try {
         if (problem) throw new Error(problem);
         job = this.queue.add(source, readOrder(text, this.config.targets), now);
         if (job) this.say(`${job} received from ${name}`);
+        else if (this.queue.seen(source)) problem = 'This order was already taken, with the same name and the same words. To run it again, change its name.';
       } catch (error) {
         problem = error.message;
         if (this.queue.refuse(source, problem, now)) this.say(`${name} refused: ${problem}`);
@@ -122,6 +166,20 @@ export class Relay {
       renameSync(file, place);
       if (problem) writeFileSync(`${place}.why.txt`, `${problem}\n`, { mode: 0o600 });
     }
+  }
+
+  // After a while, finished work leaves the queue, and the orders already read are deleted. The answers are kept.
+  forget(now = Date.now()) {
+    const limit = now - this.config.keepDays * 86_400_000;
+    for (const name of ['taken', 'refused']) {
+      const folder = join(this.folder, 'inbox', name);
+      for (const file of readdirSync(folder)) {
+        const path = join(folder, file);
+        const seen = lstatSync(path);
+        if (seen.isFile() && Math.max(seen.ctimeMs, seen.mtimeMs) < limit) rmSync(path);
+      }
+    }
+    return this.queue.forget(this.config.keepDays, now);
   }
 
   prompt(step) {
@@ -141,12 +199,21 @@ export class Relay {
 
   // Runs at most one step. Returns true if it did something.
   async turn(now = Date.now(), signal) {
+    if (!this.reload()) return false;
+    for (const left of this.queue.survivors()) {
+      if (alive(left.pid, left.born)) {
+        if (this.told !== left.id) this.say(`waiting: the assistant of ${left.id} is still working, although the relay was stopped`);
+        this.told = left.id;
+        return false;
+      }
+      this.queue.process(left.id, null, null);
+    }
     const step = this.queue.next(now);
     if (!step) return false;
     const target = Object.hasOwn(this.config.targets, step.target) && this.config.targets[step.target];
     if (!target) return this.queue.move(step.id, ['waiting'], 'failed', { reason: `The target ${step.target} no longer exists.`, ended: now });
     if (target.ask && step.approved !== fingerprint(target)) {
-      this.queue.move(step.id, ['waiting'], 'asking');
+      this.queue.move(step.id, ['waiting'], 'asking', { asked: fingerprint(target), reason: `May change files in ${target.folder}` });
       this.say(`${step.id} waits for your ok: ${step.target} may change files in ${basename(target.folder)}. relay ok ${step.id}`);
       return true;
     }
@@ -154,8 +221,9 @@ export class Relay {
     if (!this.queue.move(step.id, ['waiting'], 'running', { started: now, reason: null })) return true;
     this.say(`${step.id} started: ${step.target}`);
     const end = await this.runner(target, this.prompt(step), {
-      session: step.session, again: Boolean(step.resume), signal, onSession: session => this.queue.session(step.id, session),
+      session: step.session, again: Boolean(step.resume), signal, onSession: session => this.queue.session(step.id, session), onStart: (pid, born) => this.queue.process(step.id, pid, born),
     });
+    this.queue.process(step.id, null, null);
     this.settle(step, end);
     return true;
   }
@@ -172,6 +240,8 @@ export class Relay {
       // The name of the session was saved when it began. A very long answer can push it out of memory, never out of the queue.
       const session = end.session ?? this.queue.get(step.id).session;
       move('waiting', { due, resume: session ? 1 : 0, session, reason: 'Waiting for the usage limit to reset.' }, 'usage limit');
+      const own = this.config.targets[step.target];
+      this.queue.hold(Object.keys(this.config.targets).filter(name => this.config.targets[name].agent === own?.agent), due, 'Waiting for the usage limit to reset.');
       this.say(`${step.id} waits for the usage limit, next try ${new Date(due).toLocaleString()}`);
     } else if (end.unknown) {
       // The conversation to continue is gone. What it had already done is not, so starting over is the owner's decision.
@@ -190,8 +260,17 @@ export class Relay {
   decide(action, id, now = Date.now()) {
     const step = this.queue.get(id);
     if (!step) throw new Error(`No such step: ${id}`);
+    if (!this.reload()) throw new Error(this.broken);
+    const target = Object.hasOwn(this.config.targets, step.target) ? this.config.targets[step.target] : null;
+    if (action === 'ok' && step.status === 'asking') {
+      if (!target) throw new Error(`The target ${step.target} no longer exists.`);
+      if (fingerprint(target) !== step.asked) {
+        this.queue.move(id, ['asking'], 'asking', { asked: fingerprint(target), reason: `May change files in ${target.folder}` }, 'asked again, the target has changed');
+        throw new Error(`The target ${step.target} has changed since the question. It now works in ${target.folder} (${target.mode}). If that is right, say ok again.`);
+      }
+    }
     const rules = {
-      ok: [['asking'], 'waiting', { approved: fingerprint(this.config.targets[step.target]), due: now }],
+      ok: [['asking'], 'waiting', { approved: step.asked, due: now, reason: null }],
       no: [['asking'], 'cancelled', { reason: 'Refused by the owner.', ended: now }],
       cancel: [['waiting', 'asking', 'review'], 'cancelled', { reason: 'Cancelled by the owner.', ended: now }],
       retry: [['review', 'failed'], 'waiting', { resume: 0, session: null, due: now, reason: null, ended: null }],
@@ -211,7 +290,7 @@ export class Relay {
     while (!signal?.aborted) {
       this.collect();
       const busy = await this.turn(Date.now(), signal);
-      this.queue.forget(this.config.keepDays);
+      this.forget();
       if (!busy) await new Promise(wake => {
         const timer = setTimeout(done, every);
         function done() { clearTimeout(timer); signal?.removeEventListener('abort', done); wake(); }

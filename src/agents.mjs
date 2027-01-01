@@ -1,6 +1,6 @@
 // Running the official command-line assistants, as their documentation describes, with the owner's own login.
 // This file never reads, stores or passes on a password, a token or a session cookie.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
 const MINUTE = 60_000;
@@ -21,6 +21,10 @@ export function resetTime(text, now = Date.now()) {
   }
   return time > now && time < now + 8 * 24 * 60 * MINUTE ? time + MINUTE : later;
 }
+
+// When a process began, so that another one with the same number is not mistaken for it.
+export const bornAt = pid => process.platform === 'win32' ? '' : spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim();
+export const alive = (pid, born) => Boolean(pid) && Boolean(born) && bornAt(pid) === born;
 
 const lines = text => text.split('\n').flatMap(line => {
   try { return [JSON.parse(line)]; } catch { return []; }
@@ -63,7 +67,7 @@ export const AGENTS = {
 };
 
 // Starts one assistant and waits. Resolves with { ok, text, session, limited, missing, lost } and never throws.
-export function run(target, prompt, { session = null, again = false, onSession = () => {}, signal } = {}) {
+export function run(target, prompt, { session = null, again = false, onSession = () => {}, onStart = () => {}, signal } = {}) {
   const agent = AGENTS[target.agent];
   const name = again ? session : agent.begin();
   if (name) onSession(name);
@@ -75,6 +79,7 @@ export function run(target, prompt, { session = null, again = false, onSession =
     const child = spawn(target.program ?? agent.program, agent.args(target, name, again), {
       cwd: target.folder, stdio: ['pipe', 'pipe', 'pipe'], shell: false, detached: process.platform !== 'win32',
     });
+    if (child.pid) onStart(child.pid, bornAt(child.pid));
     const stop = why => {
       if (over) return;
       over = why;
@@ -108,7 +113,8 @@ export function run(target, prompt, { session = null, again = false, onSession =
       if (said && !said.lost) return finish({ ...said, session: said.session ?? name, text: said.text || extra, unknown: !said.ok && /no (conversation|session|rollout) found/i.test(said.text + extra) });
       // No readable ending. If it never began, it is a plain failure. If it did, a person has to look.
       if (/no (conversation|session|rollout) found/i.test(extra)) return finish({ ok: false, unknown: true, text: extra });
-      if (!said && !out.trim()) return finish({ ok: false, limited: LIMIT.test(extra), text: extra || `It stopped with code ${code} and said nothing.` });
+      // A limit announced this way says nothing about what was already done, so it is not a reason to start again alone.
+      if (!said && !out.trim()) return finish({ ok: false, lost: LIMIT.test(extra), text: extra || `It stopped with code ${code} and said nothing.` });
       finish({ ok: false, lost: true, session: said?.session ?? name, text: extra || `It stopped with code ${code} before the end.` });
     });
     child.stdin.end(prompt);

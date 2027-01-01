@@ -12,9 +12,10 @@ const now = plan[Math.min(calls, plan.length - 1)];
 const codex = args[0] === 'exec';
 const session = codex ? 'thread-1' : args[args.indexOf('--session-id') + 1] ?? args[args.indexOf('--resume') + 1];
 const print = entry => process.stdout.write(`${JSON.stringify(entry)}\n`);
-if (codex && now !== 'refused') print({ type: 'thread.started', thread_id: session });
+if (codex && now !== 'nothing') print({ type: 'thread.started', thread_id: session });
 if (now === 'hang') setInterval(() => {}, 1_000);
 else if (now === 'crash') process.exit(3);
+else if (now === 'quiet limit') { process.stderr.write('usage limit reached\n'); process.exit(1); }
 else if (now === 'nothing') { process.stderr.write('not signed in\n'); process.exit(1); }
 else if (now === 'no session') { process.stderr.write(`No conversation found with session ID: ${session}\n`); process.exit(1); }
 else if (now.startsWith('limit')) {

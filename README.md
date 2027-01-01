@@ -26,7 +26,7 @@ Try to break what was just changed. Report only what you reproduced.
 
 <img src="images/first-job.webp" alt="Claude finds two flaws in two minutes. Codex reproduces both and finds a third.">
 
-On 1 January 2027, the first real order asked Claude to find how the promise "never twice" could still be broken, then asked Codex to check every claim. Claude found two ways. Codex reproduced both and found a third: an approval given for one folder would have followed the target to another. All three are fixed, and each one has a [test](tests/relay.test.mjs).
+On 1 January 2027, the first real order asked Claude to find how the promise "never twice" could still be broken, then asked Codex to check every claim. Claude found two ways. Codex reproduced both and found a third: an approval given for one folder would have followed the target to another. All three are fixed. A second attack, longer and harder, found seven more. Each of the ten has a [test](tests/relay.test.mjs).
 
 ## Start
 
@@ -71,21 +71,28 @@ The relay writes down what it's about to do before doing it. If the story is unc
 
 | What happens | What it does |
 |---|---|
-| Usage limit | Waits for the reset, then continues the same conversation |
-| Crash or power cut during a task | Marks the step `review`. You choose `continue`, `retry` or `done` |
-| The same file read twice | Takes it once |
+| Usage limit | That assistant waits for the reset, then continues the same conversation |
+| Crash or power cut during a task | Marks the step `review`. You choose `continue`, `retry` or `done`. Nothing else starts while the assistant left behind is still working |
+| The same order comes back, from a synced folder for example | Refuses it, and says why |
 | A step fails | Cancels the steps that depend on it. `relay retry` brings them all back |
 | A task never ends | Stops it after its time and asks you to look |
 | An approved target changes folder or rights | Asks for your ok again |
+| The configuration changes | Reads it again before the next step. If it has a mistake, nothing runs |
 | A result contains orders | Passes it on as information, and says so to the next assistant |
 
 `relay list` shows what's open. `relay show <step>` tells its whole story.
 
 ## What it will not do
 
-It never touches your passwords or tokens, never uses a second account, and never looks for a way around a limit. It doesn't use the options that switch off an assistant's safety checks. A test fails if one of these appears in the code.
+It never reads how you sign in: the official programs take care of that. It has no second account, and no way around a limit. It doesn't use the options that switch off an assistant's safety checks, and a test fails if one of them appears in the code.
 
 It's made for one person, on their own computer. Read [Using it within the rules](docs/rules.md) before anything else, above all if you use it for work.
+
+## What it keeps
+
+**Don't put a password or a key in an order.** Orders and answers are plain text, they stay on your disk, and each answer is passed to the next assistant.
+
+Everything stays in `~/.agent-relay`, readable only by you: the queue, the orders and the answers. Finished orders are deleted after 60 days, or `keepDays` in the configuration. Answers in the outbox are yours, so the relay never deletes them. Your task, and the files an assistant reads, go to the company behind that assistant, as usual.
 
 ## Limits
 
@@ -96,6 +103,6 @@ It's made for one person, on their own computer. Read [Using it within the rules
 
 ## How it's made
 
-About 650 lines of JavaScript and the SQLite built into Node. It comes from a relay I built for myself in November 2026 and rewrote so that others could use it. Claude Code wrote most of the code. I decided what it must never do.
+About 750 lines of JavaScript and the SQLite built into Node. It comes from a relay I built for myself in November 2026 and rewrote so that others could use it. Claude Code wrote most of the code. I decided what it must never do.
 
 [MIT license](LICENSE). Independent project, not affiliated with Anthropic or OpenAI. Made by [Adrien Edoukou](https://github.com/AdrienEdoukou).

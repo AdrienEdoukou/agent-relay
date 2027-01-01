@@ -5,9 +5,9 @@ Agent Relay is built for one person, on their own computer, with their own accou
 ## What the tool does
 
 - It starts the official programs, `claude` and `codex`, unmodified, with the options their own documentation describes for scripts.
-- You sign in to those programs yourself, as usual. The relay never reads, stores, copies or sends a password, a token or a key. A [test](../tests/relay.test.mjs) fails if its code ever names one.
+- You sign in to those programs yourself, as usual. The relay never reads their sign-in details. What you write in an order is another matter: it's stored as plain text and passed along, so keep secrets out of it.
 - It runs one task at a time.
-- When a usage limit is reached, it waits for the reset. It has no option to switch accounts, and it will not get one.
+- When a usage limit is reached, the assistant concerned waits for the reset. It has no option to switch accounts, and it will not get one.
 - Nothing leaves your computer through the relay. The assistants you start do send your task, and the files they read, to their own company.
 
 ## What you must not do with it
@@ -25,7 +25,7 @@ Agent Relay is built for one person, on their own computer, with their own accou
 | [Claude Code: run it from scripts](https://code.claude.com/docs/en/headless) | `claude -p` is documented for scripts |
 | [Claude Code: legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) | You may sign in to the unmodified program with your own plan. Limits assume ordinary, individual use. Others may not route requests through your plan |
 | [Anthropic consumer terms](https://www.anthropic.com/legal/consumer-terms) | No automated access except where Anthropic allows it. No account sharing. Personal plans are not for business use |
-| [Codex: non-interactive mode](https://developers.openai.com/codex/noninteractive) | `codex exec` is documented for scripts. API keys are recommended for automation |
+| [Codex: non-interactive mode](https://developers.openai.com/codex/noninteractive) | `codex exec` is documented for scripts. API keys are the default choice for automation |
 | [OpenAI terms for Europe](https://openai.com/policies/terms-of-use/) and [elsewhere](https://openai.com/policies/row-terms-of-use/) | No sharing of credentials, no getting around limits |
 
 If your use is professional, the safe choice is an API key under the commercial terms. The relay works the same way: the programs choose how they sign in, not the relay.
